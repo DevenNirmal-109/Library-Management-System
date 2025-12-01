@@ -143,17 +143,6 @@ app.post('/handle-request/:id/:action', async (req, res) => {
         let message = '';
 
         if (action === 'accept') {
-            const issuedBook = new BookIssue({
-                Student_name: bookRequest.Student_name,
-                Student_id: bookRequest.Student_id,
-                Sem: bookRequest.Sem,
-                Book_name: bookRequest.Book_name,
-                Issue_date: new Date()
-            });
-
-            await issuedBook.save();
-            await markBookUnavailable(bookRequest.Book_name);
-
             subject = 'Book Request Accepted';
             message = `Hello ${bookRequest.Student_name},\n\nYour request for the book "${bookRequest.Book_name}" has been accepted.\nYou can collect it from the library today. Please return it within 10 days.\n\nRegards,\nLibrary Team`;
         } else if (action === 'decline') {
@@ -170,10 +159,27 @@ app.post('/handle-request/:id/:action', async (req, res) => {
             text: message
         };
 
+        // FIRST: Try sending the mail
         await transporter.sendMail(mailOptions);
         console.log(`Confirmation email sent to ${email}`);
 
+        // THEN: Only after successful email sending, process action
+        if (action === 'accept') {
+            const issuedBook = new BookIssue({
+                Student_name: bookRequest.Student_name,
+                Student_id: bookRequest.Student_id,
+                Sem: bookRequest.Sem,
+                Book_name: bookRequest.Book_name,
+                Issue_date: new Date()
+            });
+
+            await issuedBook.save();
+            await markBookUnavailable(bookRequest.Book_name);
+        }
+
+        // Remove the request after email and database operation
         await Request.findByIdAndDelete(id);
+
         res.json({ success: true, message: `Request ${action}ed and email sent.` });
     } catch (error) {
         console.error("Error processing request:", error);
@@ -181,15 +187,21 @@ app.post('/handle-request/:id/:action', async (req, res) => {
     }
 });
 
+
 // Background task for overdue book reminders
 cron.schedule('* * * * *', async () => {
     try {
         const now = new Date();
-        const overdueBooks = await BookIssue.find({ Return_date: { $lt: now } });
+
+        // Find all books where return date is overdue (already passed)
+        const overdueBooks = await BookIssue.find({
+            Return_date: { $lt: now },
+            isReturned: false // assuming you have a flag to know if book is returned
+        });
 
         for (const book of overdueBooks) {
             const email = `${book.Student_id}@charusat.edu.in`;
-            const message = `Hello ${book.Student_name},\n\nThe return date for the book "${book.Book_name}" has passed.\nPlease return it to the library as soon as possible to avoid penalties.\n\nRegards,\nLibrary Team`;
+            const message = `Hello ${book.Student_name},\n\nReminder: The return date for the book "${book.Book_name}" has passed.\nPlease return it to the library immediately to avoid penalties.\n\nRegards,\nLibrary Team`;
 
             const mailOptions = {
                 from: 'devennirmal109@gmail.com',
@@ -205,6 +217,7 @@ cron.schedule('* * * * *', async () => {
         console.error("Error sending return reminders:", error);
     }
 });
+
 
 // MongoDB connection
 mongoose.connect('mongodb://127.0.0.1:27017/Library_management')
